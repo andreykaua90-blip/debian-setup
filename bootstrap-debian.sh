@@ -28,32 +28,77 @@ REAL_USER="${SUDO_USER:-$(logname 2>/dev/null || echo $USER)}"
 # BOOTSTRAP: garante sudo + usuário no grupo sudo
 # ============================================
 bootstrap_sudo() {
+    # 1. Já tem sudo funcionando (sem senha)?
     if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-        log_ok "sudo já configurado e funcionando"
+        log_ok "sudo já configurado e funcionando (sem senha)"
         return 0
     fi
 
-    log_warn "sudo não disponível ou sem permissão. Preciso de root para configurar."
+    # 2. Tem sudo mas precisa de senha?
+    if command -v sudo >/dev/null 2>&1 && sudo -v 2>/dev/null; then
+        log_ok "sudo disponível (vai pedir senha quando necessário)"
+        return 0
+    fi
 
-    # Tenta com su -c (pede senha do root)
-    log_info "Digite a senha do ROOT para instalar sudo e adicionar '$REAL_USER' ao grupo sudo:"
-    
-    su -c "
-        export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-        apt update -qq && apt install -y -qq sudo >/dev/null
-        usermod -aG sudo '$REAL_USER'
-        echo '$REAL_USER ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/99-bootstrap
-        chmod 440 /etc/sudoers.d/99-bootstrap
-    " || {
-        log_error "Falha ao configurar sudo via root. Verifique a senha."
-        exit 1
-    }
+    # 3. Não tem sudo - tenta via root (su)
+    log_warn "sudo não disponível. Tentando obter root..."
 
-    log_ok "sudo instalado e '$REAL_USER' adicionado ao grupo sudo (sem senha)"
+    # Verifica se root tem senha (conta desbloqueada)
+    if su -c "true" 2>/dev/null; then
+        log_info "Root acessível. Configurando sudo..."
+        su -c "
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            apt update -qq && apt install -y -qq sudo >/dev/null
+            usermod -aG sudo '$REAL_USER'
+            echo '$REAL_USER ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/99-bootstrap
+            chmod 440 /etc/sudoers.d/99-bootstrap
+        "
+        log_ok "sudo instalado e '$REAL_USER' adicionado ao grupo sudo (sem senha)"
+        log_info "Relançando com sudo..."
+        exec sudo -E bash "$0" "$@"
+    fi
 
-    # Relança o script com sudo
-    log_info "Relançando com sudo..."
-    exec sudo -E bash "$0" "$@"
+    # 4. Root travado (padrão Debian) - tenta pkexec (PolicyKit GUI)
+    if command -v pkexec >/dev/null 2>&1; then
+        log_info "Tentando via pkexec (PolicyKit)..."
+        if pkexec bash -c "
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            apt update -qq && apt install -y -qq sudo >/dev/null
+            usermod -aG sudo '$REAL_USER'
+            echo '$REAL_USER ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/99-bootstrap
+            chmod 440 /etc/sudoers.d/99-bootstrap
+        " 2>/dev/null; then
+            log_ok "sudo instalado via pkexec"
+            log_info "Relançando com sudo..."
+            exec sudo -E bash "$0" "$@"
+        fi
+    fi
+
+    # 5. Falhou tudo - instruções manuais claras
+    echo
+    log_error "Não foi possível obter root automaticamente."
+    echo
+    echo -e "${YELLOW}==========================================${NC}"
+    echo -e "${YELLOW}  AÇÃO NECESSÁRIA (copie e cole):${NC}"
+    echo -e "${YELLOW}==========================================${NC}"
+    echo
+    echo -e "${BLUE}# Abra OUTRO terminal (Ctrl+Alt+T) e rode:${NC}"
+    echo
+    echo -e "  ${GREEN}su -c \"apt update && apt install -y sudo && usermod -aG sudo $REAL_USER\"${NC}"
+    echo
+    echo -e "${BLUE}# Se 'su' falhar (root sem senha), use o GRUB:${NC}"
+    echo -e "  1. Reinicie, no GRUB edite a linha do kernel (tecla 'e')"
+    echo -e "  2. Adicione: ${GREEN}init=/bin/bash${NC}"
+    echo -e "  3. Ctrl+X para bootar"
+    echo -e "  4. ${GREEN}mount -o remount,rw /${NC}"
+    echo -e "  5. ${GREEN}passwd root${NC}  (defina senha)"
+    echo -e "  6. ${GREEN}reboot${NC}"
+    echo -e "  7. Depois rode este script de novo"
+    echo
+    echo -e "${BLUE}# Após configurar sudo, rode novamente:${NC}"
+    echo -e "  ${GREEN}curl -fsSL $REPO_RAW_URL/bootstrap-debian.sh | bash${NC}"
+    echo
+    exit 1
 }
 
 # ============================================
