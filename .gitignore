@@ -1,0 +1,16 @@
+# OpenCode / IDE
+.opencode/
+AGENTS.md
+LEIA-ME.md
+
+# Sistema
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Temporários
+*.tmp
+*.swp
+*~
